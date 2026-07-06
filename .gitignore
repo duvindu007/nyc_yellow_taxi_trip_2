@@ -1,0 +1,45 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+*.egg
+
+# --- Downloaded / generated data ---
+# NYC TLC trip files and any other local dataset copies — re-downloadable,
+# should never live in git history.
+*.parquet
+*.csv
+*.tsv
+
+# --- Spark ---
+# Structured Streaming checkpoints, if ever pointed at a path inside the repo
+# instead of /tmp/checkpoints (the current default in spark_streaming_job.py).
+checkpoints/
+*.checkpoint/
+derby.log
+metastore_db/
+spark-warehouse/
+
+# --- Secrets / environment ---
+.env
+.env.*
+*.pem
+*.key
+
+# --- Docker ---
+# Named volumes (kafka*-data, postgres-data, prometheus-data, grafana-data)
+# are managed by Docker itself, not stored in the repo directory — nothing
+# to ignore here unless bind mounts are added later.
+
+# --- OS / editor cruft ---
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+
+# --- Logs ---
+*.log

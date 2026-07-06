@@ -1,0 +1,273 @@
+name: taxi-streaming
+
+networks:
+  taxi-net:
+    driver: bridge
+
+volumes:
+  kafka1-data:
+  kafka2-data:
+  kafka3-data:
+  postgres-data:
+  prometheus-data:
+  grafana-data:
+
+x-kafka-common: &kafka-common
+  image: confluentinc/cp-kafka:7.6.1
+  networks: [taxi-net]
+  healthcheck:
+    test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server $$(hostname):9092 > /dev/null 2>&1"]
+    interval: 10s
+    timeout: 10s
+    retries: 10
+    start_period: 30s
+
+services:
+  # ---------------------------------------------------------------------
+  # Kafka cluster — 3 brokers running in KRaft mode (no Zookeeper needed)
+  # All three nodes act as combined broker+controller for a local cluster.
+  # ---------------------------------------------------------------------
+  kafka1:
+    <<: *kafka-common
+    hostname: kafka1
+    container_name: kafka1
+    ports:
+      - "19092:19092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://kafka1:9092,CONTROLLER://kafka1:9093,PLAINTEXT_HOST://0.0.0.0:19092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka1:9092,PLAINTEXT_HOST://localhost:19092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka1:9093,2@kafka2:9093,3@kafka3:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+      KAFKA_DEFAULT_REPLICATION_FACTOR: 3
+      KAFKA_MIN_INSYNC_REPLICAS: 2
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      CLUSTER_ID: "zddi_KM58hJEjPFW7Tex7Q"
+    volumes:
+      - kafka1-data:/var/lib/kafka/data
+
+  kafka2:
+    <<: *kafka-common
+    hostname: kafka2
+    container_name: kafka2
+    ports:
+      - "29092:29092"
+    environment:
+      KAFKA_NODE_ID: 2
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://kafka2:9092,CONTROLLER://kafka2:9093,PLAINTEXT_HOST://0.0.0.0:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka2:9092,PLAINTEXT_HOST://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka1:9093,2@kafka2:9093,3@kafka3:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+      KAFKA_DEFAULT_REPLICATION_FACTOR: 3
+      KAFKA_MIN_INSYNC_REPLICAS: 2
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      CLUSTER_ID: "zddi_KM58hJEjPFW7Tex7Q"
+    volumes:
+      - kafka2-data:/var/lib/kafka/data
+
+  kafka3:
+    <<: *kafka-common
+    hostname: kafka3
+    container_name: kafka3
+    ports:
+      - "39092:39092"
+    environment:
+      KAFKA_NODE_ID: 3
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://kafka3:9092,CONTROLLER://kafka3:9093,PLAINTEXT_HOST://0.0.0.0:39092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka3:9092,PLAINTEXT_HOST://localhost:39092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka1:9093,2@kafka2:9093,3@kafka3:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+      KAFKA_DEFAULT_REPLICATION_FACTOR: 3
+      KAFKA_MIN_INSYNC_REPLICAS: 2
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      CLUSTER_ID: "zddi_KM58hJEjPFW7Tex7Q"
+    volumes:
+      - kafka3-data:/var/lib/kafka/data
+
+  # ---------------------------------------------------------------------
+  # One-shot job: waits for all 3 brokers, then creates the topic with
+  # 6 partitions and replication factor 3 (tolerates 1 broker failure).
+  # ---------------------------------------------------------------------
+  kafka-topic-init:
+    image: confluentinc/cp-kafka:7.6.1
+    networks: [taxi-net]
+    depends_on:
+      kafka1: { condition: service_healthy }
+      kafka2: { condition: service_healthy }
+      kafka3: { condition: service_healthy }
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        for i in $(seq 1 30); do
+          if kafka-topics --bootstrap-server kafka1:9092,kafka2:9092,kafka3:9092 \
+            --create --if-not-exists \
+            --topic taxi-trips-stream \
+            --partitions 6 \
+            --replication-factor 3 \
+            --config retention.ms=604800000 \
+            --config min.insync.replicas=2; then
+            break
+          fi
+          echo "Topic creation attempt $$i/30 failed (brokers/controller quorum may still be settling), retrying in 5s..."
+          sleep 5
+          if [ "$$i" -eq 30 ]; then
+            echo "Giving up after 30 attempts."
+            exit 1
+          fi
+        done
+
+        kafka-topics --bootstrap-server kafka1:9092,kafka2:9092,kafka3:9092 \
+          --describe --topic taxi-trips-stream
+
+  # ---------------------------------------------------------------------
+  # Kafka UI — optional but handy for inspecting topics/partitions/lag
+  # ---------------------------------------------------------------------
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: kafka-ui
+    networks: [taxi-net]
+    ports:
+      - "8080:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: taxi-cluster
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka1:9092,kafka2:9092,kafka3:9092
+    depends_on:
+      kafka1: { condition: service_healthy }
+      kafka2: { condition: service_healthy }
+      kafka3: { condition: service_healthy }
+
+  # ---------------------------------------------------------------------
+  # Metrics exporter — scraped by Prometheus, gives broker/topic/consumer
+  # group lag metrics.
+  # ---------------------------------------------------------------------
+  kafka-exporter:
+    image: danielqsj/kafka-exporter:latest
+    container_name: kafka-exporter
+    networks: [taxi-net]
+    command:
+      - "--kafka.server=kafka1:9092"
+      - "--kafka.server=kafka2:9092"
+      - "--kafka.server=kafka3:9092"
+    ports:
+      - "9308:9308"
+    depends_on:
+      kafka1: { condition: service_healthy }
+      kafka2: { condition: service_healthy }
+      kafka3: { condition: service_healthy }
+
+  # ---------------------------------------------------------------------
+  # Storage
+  # ---------------------------------------------------------------------
+  postgres:
+    image: postgres:16
+    container_name: postgres
+    networks: [taxi-net]
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: taxi
+      POSTGRES_USER: taxi
+      POSTGRES_PASSWORD: taxi_pw
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U taxi -d taxi"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # ---------------------------------------------------------------------
+  # Streaming ETL: consumes taxi-trips-stream, writes raw events + a
+  # sliding-window aggregation (upserted) into PostgreSQL.
+  # ---------------------------------------------------------------------
+  spark-streaming:
+    image: spark:3.5.5-python3
+    container_name: spark-streaming
+    networks: [taxi-net]
+    depends_on:
+      kafka-topic-init: { condition: service_completed_successfully }
+      postgres: { condition: service_healthy }
+    volumes:
+      - ./streaming:/opt/streaming:ro
+    working_dir: /opt/streaming
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        python3 -m pip install --no-cache-dir --quiet prometheus-client==0.20.0 psycopg2-binary==2.9.9
+        python3 -m pip install --no-cache-dir --quiet confluent-kafka==2.0.2 \
+          || echo "WARNING: confluent-kafka install failed; true consumer-lag metric will report -1, everything else still works"
+        /opt/spark/bin/spark-submit \
+          --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.5,org.postgresql:postgresql:42.7.4 \
+          --conf spark.ui.prometheus.enabled=true \
+          --conf spark.metrics.conf=/opt/streaming/metrics.properties \
+          --conf spark.jars.ivy=/tmp/.ivy2 \
+          /opt/streaming/spark_streaming_job.py
+    environment:
+      HOME: /tmp
+      KAFKA_BOOTSTRAP_SERVERS: kafka1:9092,kafka2:9092,kafka3:9092
+      KAFKA_TOPIC: taxi-trips-stream
+      KAFKA_CONSUMER_GROUP: taxi-spark-streaming
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: taxi
+      POSTGRES_USER: taxi
+      POSTGRES_PASSWORD: taxi_pw
+      METRICS_PORT: 8001
+    ports:
+      - "4040:4040"   # Spark UI + /metrics/prometheus (driver JVM metrics)
+      - "8001:8001"   # custom app metrics: throughput, batch duration, lag
+
+  # ---------------------------------------------------------------------
+  # Monitoring stack
+  # ---------------------------------------------------------------------
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    container_name: prometheus
+    networks: [taxi-net]
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # no-op on Docker Desktop, required on native Linux
+    depends_on: [kafka-exporter]
+
+  grafana:
+    image: grafana/grafana:11.1.0
+    container_name: grafana
+    networks: [taxi-net]
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on: [prometheus]

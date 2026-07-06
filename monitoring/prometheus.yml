@@ -1,0 +1,38 @@
+global:
+  scrape_interval: 10s
+  evaluation_interval: 10s
+
+scrape_configs:
+  - job_name: "kafka"
+    static_configs:
+      - targets: ["kafka-exporter:9308"]
+        labels:
+          cluster: "taxi-kafka-cluster"
+
+  # The producer script exposes its own /metrics on the host.
+  # host.docker.internal resolves the host machine from inside containers
+  # on Docker Desktop (Mac/Windows). On Linux, add:
+  #   extra_hosts: ["host.docker.internal:host-gateway"]
+  # to the prometheus service in docker-compose.yml, or replace with the
+  # host's actual IP.
+  - job_name: "taxi-producer"
+    static_configs:
+      - targets: ["host.docker.internal:8000"]
+        labels:
+          component: "stream-producer"
+
+  # Custom application metrics from spark_streaming_job.py: batch duration,
+  # input/processed rows-per-second, estimated consumer lag.
+  - job_name: "taxi-spark-app"
+    static_configs:
+      - targets: ["spark-streaming:8001"]
+        labels:
+          component: "spark-streaming-etl"
+
+  # Spark's built-in driver/executor JVM metrics (PrometheusServlet).
+  - job_name: "taxi-spark-jvm"
+    metrics_path: /metrics/prometheus
+    static_configs:
+      - targets: ["spark-streaming:4040"]
+        labels:
+          component: "spark-driver-jvm"

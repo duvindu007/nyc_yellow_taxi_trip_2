@@ -1,0 +1,4 @@
+pyspark==3.5.5
+prometheus-client==0.20.0
+confluent-kafka==2.15.0
+psycopg2-binary==2.9.12
